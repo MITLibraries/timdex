@@ -203,6 +203,12 @@ locally.
 
 ### OpenSearch Configuration
 
+Set `FEATURE_CROSS_FIELDS=true` to enable the experimental lexical profile.
+It uses OpenSearch `cross_fields` and boosts for exact title, title prefix, and all query terms in the title for keyword
+search and the lexical part of hybrid search. The flag defaults to off.
+Existing Boolean matching thresholds still apply.
+
+
 - `OPENSEARCH_URL`: OpenSearch endpoint URL, defaults to `http://localhost:9200`
 - `OPENSEARCH_INDEX`: OpenSearch index or alias to query. Defaults to searching all indexes (generally not recommended). `timdex` or `all-current` are aliases used consistently in our data pipelines, with `timdex` being most likely what most use cases will want. **required**
 - `OPENSEARCH_LOG`: if set to `true` (case-insensitive), verbosely logs OpenSearch queries. Leave unset, or set to any other value such as `false`, to keep OpenSearch logging disabled.

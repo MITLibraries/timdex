@@ -1,6 +1,66 @@
 require 'test_helper'
 
 class LexicalQueryBuilderTest < ActiveSupport::TestCase
+  test 'feature flag enables the experimental lexical profile by default' do
+    builder = LexicalQueryBuilder.new
+    params = { q: 'Title Author', boolean_type: 'AND' }
+    baseline = builder.build(params, cross_fields: false, expanded_title_boosts: false)
+    experiment = builder.build(params, cross_fields: true, expanded_title_boosts: true)
+
+    ClimateControl.modify FEATURE_CROSS_FIELDS: nil do
+      assert_equal baseline, builder.build(params)
+    end
+
+    ClimateControl.modify FEATURE_CROSS_FIELDS: 'true' do
+      assert_equal experiment, builder.build(params)
+      assert_equal baseline, builder.build(params, cross_fields: false, expanded_title_boosts: false)
+    end
+  end
+
+  test 'cross_fields changes only the keyword match type and preserves AND and field constraints' do
+    builder = LexicalQueryBuilder.new
+    params = { q: 'Title Author', boolean_type: 'AND', source_filter: ['MIT Alma'], title: 'Title' }
+    baseline = builder.build(params, fulltext: true)
+    experiment = builder.build(params, fulltext: true, cross_fields: true)
+
+    match = baseline.dig(:bool, :must, 0, :multi_match)
+    refute_includes match, :type
+    assert_equal '100%', match[:minimum_should_match]
+    match[:type] = 'cross_fields'
+    assert_equal baseline, experiment
+  end
+
+  test 'cross_fields leaves fielded searches without free text unchanged' do
+    builder = LexicalQueryBuilder.new
+    params = { title: 'Title', contributors: 'Author' }
+
+    assert_equal builder.build(params), builder.build(params, cross_fields: true)
+  end
+
+  test 'Expanded title boosts replace only the title scoring clauses' do
+    builder = LexicalQueryBuilder.new
+    params = { q: '  Title Author  ', boolean_type: 'AND', source_filter: ['MIT Alma'] }
+    baseline = builder.build(params, cross_fields: true)[:bool]
+    boosted = builder.build(params, cross_fields: true, expanded_title_boosts: true)[:bool]
+
+    assert_equal baseline.except(:should), boosted.except(:should)
+    assert_equal 15.0, baseline.dig(:should, 0, :prefix, :'title.exact_value', :boost)
+    assert_equal 1.0, baseline.dig(:should, 1, :term, :title, :boost)
+    assert_equal [
+      { prefix: { 'title.exact_value': { value: 'title author', boost: 5.0 } } },
+      { constant_score: { filter: { match: { 'title.exact_value': { query: 'Title Author' } } }, boost: 30.0 } },
+      { constant_score: { filter: { match: { title: { query: 'Title Author', operator: 'and' } } }, boost: 10.0 } },
+      baseline[:should].last
+    ], boosted[:should]
+  end
+
+  test 'Expanded title boosts leave searches without free text unchanged' do
+    builder = LexicalQueryBuilder.new
+    params = { title: 'Title', contributors: 'Author' }
+
+    assert_equal builder.build(params), builder.build(params, cross_fields: true, expanded_title_boosts: true)
+  end
+
   test 'matches citation' do
     builder = LexicalQueryBuilder.new
     params = { citation: 'foo' }

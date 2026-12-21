@@ -1,9 +1,9 @@
 class LexicalQueryBuilder
-  def build(params, fulltext: false)
+  def build(params, fulltext: false, cross_fields: cross_fields_enabled?, expanded_title_boosts: cross_fields_enabled?)
     {
       bool: {
-        should: multisearch(params),
-        must: matches(params, fulltext),
+        should: multisearch(params, expanded_title_boosts),
+        must: matches(params, fulltext, cross_fields),
         filter: FilterBuilder.new.build(params)
       }
     }
@@ -11,26 +11,15 @@ class LexicalQueryBuilder
 
   private
 
-  def multisearch(params)
+  def cross_fields_enabled?
+    ENV.fetch('FEATURE_CROSS_FIELDS', 'false').casecmp?('true')
+  end
+
+  def multisearch(params, expanded_title_boosts)
     return unless params[:q].present?
 
-    [
-      {
-        prefix: {
-          'title.exact_value': {
-            value: params[:q].downcase,
-            boost: 15.0
-          }
-        }
-      },
-      {
-        term: {
-          title: {
-            value: params[:q].downcase,
-            boost: 1.0
-          }
-        }
-      },
+    titles = expanded_title_boosts ? exact_prefix_and_all_terms_title_clauses(params[:q].strip) : title_clauses(params[:q])
+    titles + [
       {
         nested: {
           path: 'contributors',
@@ -47,16 +36,33 @@ class LexicalQueryBuilder
     ]
   end
 
-  def matches(params, fulltext = false)
+  # Keep the contributor boost and required lexical match identical across experiments.
+  def exact_prefix_and_all_terms_title_clauses(query)
+    [
+      { prefix: { 'title.exact_value': { value: query.downcase, boost: 5.0 } } },
+      { constant_score: { filter: { match: { 'title.exact_value': { query: } } }, boost: 30.0 } },
+      { constant_score: { filter: { match: { title: { query:, operator: 'and' } } }, boost: 10.0 } }
+    ]
+  end
+
+  def title_clauses(query)
+    [
+      { prefix: { 'title.exact_value': { value: query.downcase, boost: 15.0 } } },
+      { term: { title: { value: query.downcase, boost: 1.0 } } }
+    ]
+  end
+
+  def matches(params, fulltext, cross_fields)
     m = []
     if params[:q].present?
-      m << {
-        multi_match: {
-          query: params[:q].downcase,
-          fields: fields_to_search(fulltext),
-          minimum_should_match: minimum_should_match(params[:boolean_type])
-        }
+      multi_match = {
+        query: params[:q].downcase,
+        fields: fields_to_search(fulltext),
+        minimum_should_match: minimum_should_match(params[:boolean_type])
       }
+      # Apply the threshold across fields sharing an analyzer for the retrieval experiment.
+      multi_match[:type] = 'cross_fields' if cross_fields
+      m << { multi_match: }
     end
     match_single_field(:citation, params, m)
     match_single_field(:title, params, m)
