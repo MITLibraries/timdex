@@ -1,19 +1,87 @@
 require 'test_helper'
 
 class LexicalQueryBuilderTest < ActiveSupport::TestCase
-  test 'feature flag enables the experimental lexical profile by default' do
+  test 'explicit title and author hints add one optional bonus' do
+    builder = LexicalQueryBuilder.new
+    params = { q: 'Conrad Heart of Darkness', boolean_type: 'AND' }
+    baseline = builder.build(params)[:bool]
+    hint = { title: 'Heart of Darkness', author: 'Conrad' }
+    boosted = builder.build(params.merge(title_author_boost: hint))[:bool]
+    bonus = (boosted[:should] - baseline[:should]).sole.fetch(:constant_score)
+
+    assert_equal baseline.except(:should), boosted.except(:should)
+    assert_equal 10.0, bonus[:boost]
+    title, contributor = bonus.dig(:filter, :bool, :filter)
+    assert_includes title.dig(:bool, :should), { term: { 'title.exact_value': 'heart of darkness' } }
+    assert_equal [
+      { match: { 'contributors.value': { query: 'Conrad', operator: 'and' } } },
+      { terms: { 'contributors.kind': ['author', 'creator', 'not specified'] } }
+    ], contributor.dig(:nested, :query, :bool, :filter)
+    assert_equal baseline, builder.build(params.merge(title_author_boost: hint.merge(author: ' ')))[:bool]
+  end
+
+  test 'title phrase with contributor adds one optional bonus' do
+    builder = LexicalQueryBuilder.new
+    params = { q: 'vonnegut breakfast of champions', boolean_type: 'OR' }
+    baseline = builder.build(params)[:bool]
+    boosted = builder.build(params.merge(title_phrase_contributor_boost: true))[:bool]
+
+    assert_equal baseline.except(:should), boosted.except(:should)
+    bonus = (boosted[:should] - baseline[:should]).sole.fetch(:constant_score)
+    assert_equal 0.5, bonus[:boost]
+    alternatives = bonus.dig(:filter, :bool, :should)
+    title_author = alternatives.find do |clause|
+      clause.dig(:bool, :filter, 0, :match_phrase, :title) == 'breakfast of champions'
+    end
+    assert_equal({ query: 'vonnegut', operator: 'and' },
+                 title_author.dig(:bool, :filter, 1, :nested, :query, :match, :'contributors.value'))
+  end
+
+  test 'partial title boost uses the same phrases without contributor constraints' do
+    builder = LexicalQueryBuilder.new
+    params = { q: 'vonnegut breakfast of champions', boolean_type: 'OR' }
+    baseline = builder.build(params)[:bool]
+    constrained = builder.build(params.merge(title_phrase_contributor_boost: true))[:bool]
+    partial = builder.build(params.merge(partial_title_phrase_boost: true))[:bool]
+    constrained_bonus = (constrained[:should] - baseline[:should]).sole.fetch(:constant_score)
+    partial_bonus = (partial[:should] - baseline[:should]).sole.fetch(:constant_score)
+
+    assert_equal baseline.except(:should), partial.except(:should)
+    assert_equal 0.5, partial_bonus[:boost]
+    assert_equal 1, partial_bonus.dig(:filter, :bool, :minimum_should_match)
+    phrases = constrained_bonus.dig(:filter, :bool, :should).map { |clause| clause.dig(:bool, :filter, 0) }
+    assert_equal phrases.uniq, partial_bonus.dig(:filter, :bool, :should)
+    assert_equal partial, builder.build(params.merge(partial_title_phrase_boost: true,
+                                                     title_phrase_contributor_boost: true))[:bool]
+  end
+
+  test 'title phrase contributor boost skips queries too short to split' do
+    builder = LexicalQueryBuilder.new
+    params = { q: 'River studies' }
+
+    assert_equal builder.build(params), builder.build(params.merge(title_phrase_contributor_boost: true))
+  end
+
+  test 'lexical tuning arguments override independent defaults' do
     builder = LexicalQueryBuilder.new
     params = { q: 'Title Author', boolean_type: 'AND' }
     baseline = builder.build(params, cross_fields: false, expanded_title_boosts: false)
     experiment = builder.build(params, cross_fields: true, expanded_title_boosts: true)
 
-    ClimateControl.modify FEATURE_CROSS_FIELDS: nil do
+    ClimateControl.modify FEATURE_CROSS_FIELDS: nil, FEATURE_EXPANDED_TITLE_BOOSTS: nil do
       assert_equal baseline, builder.build(params)
+      assert_equal experiment, builder.build(params.merge(multi_match_type: 'cross_fields',
+                                                           expanded_title_boosts: true))
     end
 
-    ClimateControl.modify FEATURE_CROSS_FIELDS: 'true' do
-      assert_equal experiment, builder.build(params)
-      assert_equal baseline, builder.build(params, cross_fields: false, expanded_title_boosts: false)
+    ClimateControl.modify FEATURE_CROSS_FIELDS: 'true', FEATURE_EXPANDED_TITLE_BOOSTS: 'false' do
+      assert_equal builder.build(params, cross_fields: true, expanded_title_boosts: false), builder.build(params)
+      assert_equal baseline, builder.build(params.merge(multi_match_type: 'best_fields'))
+    end
+
+    ClimateControl.modify FEATURE_CROSS_FIELDS: 'false', FEATURE_EXPANDED_TITLE_BOOSTS: 'true' do
+      assert_equal builder.build(params, cross_fields: false, expanded_title_boosts: true), builder.build(params)
+      assert_equal baseline, builder.build(params.merge(expanded_title_boosts: false))
     end
   end
 

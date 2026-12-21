@@ -66,6 +66,16 @@ module Types
       argument :boolean_type, String, required: false, default_value: 'OR',
                                       description: 'How to join multiword queries. Defaults to "OR" which means any ' \
                                                    'of the words much match. Options include: "OR", "AND"'
+      argument :multi_match_type, String, required: false,
+                                         description: 'Lexical multi-match type, best_fields or cross_fields.'
+      argument :title_author_boost, Types::TitleAuthorBoostInput, required: false,
+                                                               description: 'Boost a match to an explicit title and author.'
+      argument :partial_title_phrase_boost, Boolean, required: false, default_value: false,
+                                                    description: 'Boost a partial title phrase without requiring a contributor.'
+      argument :title_phrase_contributor_boost, Boolean, required: false, default_value: false,
+                                                         description: 'Boost a title phrase paired with a contributor.'
+      argument :expanded_title_boosts, Boolean, required: false,
+                                               description: 'Enable expanded lexical title boosts.'
       argument :query_mode, String, required: false, default_value: 'keyword',
                                     description: 'Search mode: "keyword" (lexical search), "semantic" (vector search), or "hybrid" (both)'
       argument :use_global_scoring, Boolean, required: false, default_value: false,
@@ -114,11 +124,24 @@ module Types
 
     def search(searchterm:, citation:, contributors:, funding_information:, geodistance:, geobox:, identifiers:,
                locations:, subjects:, title:, index:, source:, from:, boolean_type:, fulltext:, per_page: 20,
-               query_mode: 'keyword', use_global_scoring: false, tuning_parameters_input: nil, **filters)
+               query_mode: 'keyword', use_global_scoring: false, tuning_parameters_input: nil,
+               multi_match_type: nil, expanded_title_boosts: nil, title_phrase_contributor_boost: false,
+               partial_title_phrase_boost: false, title_author_boost: nil, **filters)
+      if multi_match_type && !%w[best_fields cross_fields].include?(multi_match_type)
+        raise GraphQL::ExecutionError, 'multiMatchType must be best_fields or cross_fields'
+      end
+
       analyzer_data = context[:graphql_analysis] || {}
 
       query = construct_query(searchterm, citation, contributors, funding_information, geodistance, geobox, identifiers,
                               locations, subjects, title, source, boolean_type, filters, per_page, query_mode)
+
+      query[:multi_match_type] = multi_match_type unless multi_match_type.nil?
+      query[:expanded_title_boosts] = expanded_title_boosts unless expanded_title_boosts.nil?
+
+      query[:title_author_boost] = title_author_boost.to_h if title_author_boost
+      query[:partial_title_phrase_boost] = true if partial_title_phrase_boost
+      query[:title_phrase_contributor_boost] = true if title_phrase_contributor_boost
 
       semantic_options = validate_and_build_semantic_options(tuning_parameters_input)
 

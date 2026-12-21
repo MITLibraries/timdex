@@ -203,10 +203,31 @@ locally.
 
 ### OpenSearch Configuration
 
-Set `FEATURE_CROSS_FIELDS=true` to enable the experimental lexical profile.
-It uses OpenSearch `cross_fields` and boosts for exact title, title prefix, and all query terms in the title for keyword
-search and the lexical part of hybrid search. The flag defaults to off.
-Existing Boolean matching thresholds still apply.
+GraphQL search accepts independent lexical tuning arguments. They apply
+to keyword search and the lexical part of hybrid search.
+
+- `multiMatchType` accepts `best_fields` or `cross_fields`. The default is
+  `best_fields`, or `cross_fields` when `FEATURE_CROSS_FIELDS=true`.
+- `expandedTitleBoosts` accepts `true` or `false`. Set
+  `FEATURE_EXPANDED_TITLE_BOOSTS=true` to enable the boosts by default.
+  They cover exact title, title prefix, and all query terms in the title.
+
+- `titlePhraseContributorBoost` defaults to `false`. When enabled, it adds
+  one 0.5 score bonus if a contiguous title phrase matches and the remaining
+  words at the start or end match one contributor. It tries queries with
+  3 to 12 words, using at least two title words and up to three contributor words.
+
+- `partialTitlePhraseBoost` defaults to `false`. It checks the same candidate
+  title phrases and applies the same single 0.5 bonus. It takes precedence
+  when both phrase boost options are enabled.
+
+- `titleAuthorBoost: {title: "Heart of Darkness", author: "Conrad"}` adds a
+  single 10-point score bonus for an exact title or subtitle prefix and a
+  matching contributor credited as author, creator, or with unspecified
+  role. Supply the hint for a known-work lookup.
+
+Explicit arguments override the corresponding defaults. Boolean matching
+thresholds still apply.
 
 
 - `OPENSEARCH_URL`: OpenSearch endpoint URL, defaults to `http://localhost:9200`

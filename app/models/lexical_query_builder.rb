@@ -1,5 +1,7 @@
 class LexicalQueryBuilder
-  def build(params, fulltext: false, cross_fields: cross_fields_enabled?, expanded_title_boosts: cross_fields_enabled?)
+  def build(params, fulltext: false, cross_fields: nil, expanded_title_boosts: nil)
+    cross_fields = cross_fields_default(params) if cross_fields.nil?
+    expanded_title_boosts = title_boosts_default(params) if expanded_title_boosts.nil?
     {
       bool: {
         should: multisearch(params, expanded_title_boosts),
@@ -11,14 +13,26 @@ class LexicalQueryBuilder
 
   private
 
-  def cross_fields_enabled?
+  def cross_fields_default(params)
+    return params[:multi_match_type] == 'cross_fields' if params.key?(:multi_match_type)
+
     ENV.fetch('FEATURE_CROSS_FIELDS', 'false').casecmp?('true')
+  end
+
+  def title_boosts_default(params)
+    params.fetch(:expanded_title_boosts) do
+      ENV.fetch('FEATURE_EXPANDED_TITLE_BOOSTS', 'false').casecmp?('true')
+    end
   end
 
   def multisearch(params, expanded_title_boosts)
     return unless params[:q].present?
 
     titles = expanded_title_boosts ? exact_prefix_and_all_terms_title_clauses(params[:q].strip) : title_clauses(params[:q])
+    if params[:partial_title_phrase_boost] || params[:title_phrase_contributor_boost]
+      titles += partial_title_phrase_clauses(params[:q], require_contributor: !params[:partial_title_phrase_boost])
+    end
+    titles += title_author_clauses(params[:title_author_boost])
     titles + [
       {
         nested: {
@@ -36,7 +50,61 @@ class LexicalQueryBuilder
     ]
   end
 
-  # Keep the contributor boost and required lexical match identical across experiments.
+  def title_author_clauses(hint)
+    return [] unless hint && hint[:title].present? && hint[:author].present?
+
+    title = hint[:title].strip.downcase
+    title_matches = [{ term: { 'title.exact_value': title } }]
+    [':', ' :', ',', ' ,'].each do |separator|
+      title_matches << { prefix: { 'title.exact_value': title + separator } }
+    end
+    author_match = {
+      nested: {
+        path: 'contributors',
+        query: {
+          bool: {
+            filter: [
+              { match: { 'contributors.value': { query: hint[:author], operator: 'and' } } },
+              { terms: { 'contributors.kind': ['author', 'creator', 'not specified'] } }
+            ]
+          }
+        }
+      }
+    }
+    filter = [{ bool: { should: title_matches, minimum_should_match: 1 } }, author_match]
+    [{ constant_score: { filter: { bool: { filter: } }, boost: 10.0 } }]
+  end
+
+  def partial_title_phrase_clauses(query, require_contributor:)
+    words = query.scan(/[\p{L}\p{N}]+/)
+    return [] if words.size < 3 || words.size > 12
+
+    candidates = (1...words.size).flat_map do |offset|
+      left = words.take(offset)
+      right = words.drop(offset)
+      [[left, right], [right, left]]
+    end
+    matches = candidates.filter_map do |title, contributor|
+      next if title.size < 2 || contributor.size > 3
+
+      phrase = { match_phrase: { title: title.join(' ') } }
+      next phrase unless require_contributor
+
+      {
+        bool: {
+          filter: [
+            phrase,
+            { nested: { path: 'contributors', query: {
+              match: { 'contributors.value': { query: contributor.join(' '), operator: 'and' } }
+            } } }
+          ]
+        }
+      }
+    end
+    # A single bonus even when more than one split matches.
+    [{ constant_score: { filter: { bool: { should: matches.uniq, minimum_should_match: 1 } }, boost: 0.5 } }]
+  end
+
   def exact_prefix_and_all_terms_title_clauses(query)
     [
       { prefix: { 'title.exact_value': { value: query.downcase, boost: 5.0 } } },
