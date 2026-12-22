@@ -29,6 +29,8 @@
 /coverage
 .env
 .env.development
+.env.stage
+.env.production
 .DS_Store
 .solargraph.yml
 .vscode

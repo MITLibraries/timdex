@@ -203,6 +203,33 @@ locally.
 
 ### OpenSearch Configuration
 
+GraphQL search accepts independent lexical tuning arguments. They apply
+to keyword search and the lexical part of hybrid search.
+
+- `multiMatchType` accepts `best_fields` or `cross_fields`. The default is
+  `best_fields`, or `cross_fields` when `FEATURE_CROSS_FIELDS=true`.
+- `expandedTitleBoosts` accepts `true` or `false`. Set
+  `FEATURE_EXPANDED_TITLE_BOOSTS=true` to enable the boosts by default.
+  They cover exact title, title prefix, and all query terms in the title.
+
+- `titlePhraseContributorBoost` defaults to `false`. When enabled, it adds
+  one 0.5 score bonus if a contiguous title phrase matches and the remaining
+  words at the start or end match one contributor. It tries queries with
+  3 to 12 words, using at least two title words and up to three contributor words.
+
+- `partialTitlePhraseBoost` defaults to `false`. It checks the same candidate
+  title phrases and applies the same single 0.5 bonus. It takes precedence
+  when both phrase boost options are enabled.
+
+- `titleAuthorBoost: true` adds a single 10-point score bonus. It uses the
+  keyword query to match an exact title or subtitle prefix and a contributor
+  credited as author, creator, or with unspecified role. It considers author
+  words at either end of the query, using the same splits as the phrase boosts.
+
+Explicit arguments override the corresponding defaults. Boolean matching
+thresholds still apply.
+
+
 - `OPENSEARCH_URL`: OpenSearch endpoint URL, defaults to `http://localhost:9200`
 - `OPENSEARCH_INDEX`: OpenSearch index or alias to query. Defaults to searching all indexes (generally not recommended). `timdex` or `all-current` are aliases used consistently in our data pipelines, with `timdex` being most likely what most use cases will want. **required**
 - `OPENSEARCH_LOG`: if set to `true` (case-insensitive), verbosely logs OpenSearch queries. Leave unset, or set to any other value such as `false`, to keep OpenSearch logging disabled.
