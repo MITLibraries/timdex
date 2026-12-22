@@ -32,7 +32,7 @@ class LexicalQueryBuilder
     if params[:partial_title_phrase_boost] || params[:title_phrase_contributor_boost]
       titles += partial_title_phrase_clauses(params[:q], require_contributor: !params[:partial_title_phrase_boost])
     end
-    titles += title_author_clauses(params[:title_author_boost])
+    titles += title_author_clauses(params[:q]) if params[:title_author_boost]
     titles + [
       {
         nested: {
@@ -50,10 +50,17 @@ class LexicalQueryBuilder
     ]
   end
 
-  def title_author_clauses(hint)
-    return [] unless hint && hint[:title].present? && hint[:author].present?
+  def title_author_clauses(query)
+    matches = title_contributor_splits(query).map do |title, author|
+      title_author_filter(title, author)
+    end
+    return [] if matches.empty?
 
-    title = hint[:title].strip.downcase
+    [{ constant_score: { filter: { bool: { should: matches, minimum_should_match: 1 } }, boost: 10.0 } }]
+  end
+
+  def title_author_filter(title, author)
+    title = title.downcase
     title_matches = [{ term: { 'title.exact_value': title } }]
     [':', ' :', ',', ' ,'].each do |separator|
       title_matches << { prefix: { 'title.exact_value': title + separator } }
@@ -64,7 +71,7 @@ class LexicalQueryBuilder
         query: {
           bool: {
             filter: [
-              { match: { 'contributors.value': { query: hint[:author], operator: 'and' } } },
+              { match: { 'contributors.value': { query: author, operator: 'and' } } },
               { terms: { 'contributors.kind': ['author', 'creator', 'not specified'] } }
             ]
           }
@@ -72,22 +79,27 @@ class LexicalQueryBuilder
       }
     }
     filter = [{ bool: { should: title_matches, minimum_should_match: 1 } }, author_match]
-    [{ constant_score: { filter: { bool: { filter: } }, boost: 10.0 } }]
+    { bool: { filter: } }
+  end
+
+  def title_contributor_splits(query)
+    words = query.scan(/[\p{L}\p{N}]+/)
+    return [] unless (3..12).cover?(words.size)
+
+    (1...words.size).flat_map do |offset|
+      left = words.take(offset)
+      right = words.drop(offset)
+      [[left, right], [right, left]].filter_map do |title, contributor|
+        next if title.size < 2 || contributor.size > 3
+
+        [title.join(' '), contributor.join(' ')]
+      end
+    end
   end
 
   def partial_title_phrase_clauses(query, require_contributor:)
-    words = query.scan(/[\p{L}\p{N}]+/)
-    return [] if words.size < 3 || words.size > 12
-
-    candidates = (1...words.size).flat_map do |offset|
-      left = words.take(offset)
-      right = words.drop(offset)
-      [[left, right], [right, left]]
-    end
-    matches = candidates.filter_map do |title, contributor|
-      next if title.size < 2 || contributor.size > 3
-
-      phrase = { match_phrase: { title: title.join(' ') } }
+    matches = title_contributor_splits(query).map do |title, contributor|
+      phrase = { match_phrase: { title: } }
       next phrase unless require_contributor
 
       {
@@ -95,12 +107,14 @@ class LexicalQueryBuilder
           filter: [
             phrase,
             { nested: { path: 'contributors', query: {
-              match: { 'contributors.value': { query: contributor.join(' '), operator: 'and' } }
+              match: { 'contributors.value': { query: contributor, operator: 'and' } }
             } } }
           ]
         }
       }
     end
+    return [] if matches.empty?
+
     # A single bonus even when more than one split matches.
     [{ constant_score: { filter: { bool: { should: matches.uniq, minimum_should_match: 1 } }, boost: 0.5 } }]
   end

@@ -221,10 +221,10 @@ to keyword search and the lexical part of hybrid search.
   title phrases and applies the same single 0.5 bonus. It takes precedence
   when both phrase boost options are enabled.
 
-- `titleAuthorBoost: {title: "Heart of Darkness", author: "Conrad"}` adds a
-  single 10-point score bonus for an exact title or subtitle prefix and a
-  matching contributor credited as author, creator, or with unspecified
-  role. Supply the hint for a known-work lookup.
+- `titleAuthorBoost: true` adds a single 10-point score bonus. It uses the
+  keyword query to match an exact title or subtitle prefix and a contributor
+  credited as author, creator, or with unspecified role. It considers author
+  words at either end of the query, using the same splits as the phrase boosts.
 
 Explicit arguments override the corresponding defaults. Boolean matching
 thresholds still apply.

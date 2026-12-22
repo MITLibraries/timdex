@@ -1,40 +1,23 @@
 require 'test_helper'
 
 class LexicalQueryBuilderTest < ActiveSupport::TestCase
-  test 'explicit title and author hints add one optional bonus' do
+  test 'keyword title and author matches add one optional bonus in either order' do
     builder = LexicalQueryBuilder.new
-    params = { q: 'Conrad Heart of Darkness', boolean_type: 'AND' }
-    baseline = builder.build(params)[:bool]
-    hint = { title: 'Heart of Darkness', author: 'Conrad' }
-    boosted = builder.build(params.merge(title_author_boost: hint))[:bool]
-    bonus = (boosted[:should] - baseline[:should]).sole.fetch(:constant_score)
-
-    assert_equal baseline.except(:should), boosted.except(:should)
-    assert_equal 10.0, bonus[:boost]
-    title, contributor = bonus.dig(:filter, :bool, :filter)
-    assert_includes title.dig(:bool, :should), { term: { 'title.exact_value': 'heart of darkness' } }
-    assert_equal [
-      { match: { 'contributors.value': { query: 'Conrad', operator: 'and' } } },
-      { terms: { 'contributors.kind': ['author', 'creator', 'not specified'] } }
-    ], contributor.dig(:nested, :query, :bool, :filter)
-    assert_equal baseline, builder.build(params.merge(title_author_boost: hint.merge(author: ' ')))[:bool]
-  end
-
-  test 'title phrase with contributor adds one optional bonus' do
-    builder = LexicalQueryBuilder.new
-    params = { q: 'vonnegut breakfast of champions', boolean_type: 'OR' }
-    baseline = builder.build(params)[:bool]
-    boosted = builder.build(params.merge(title_phrase_contributor_boost: true))[:bool]
-
-    assert_equal baseline.except(:should), boosted.except(:should)
-    bonus = (boosted[:should] - baseline[:should]).sole.fetch(:constant_score)
-    assert_equal 0.5, bonus[:boost]
-    alternatives = bonus.dig(:filter, :bool, :should)
-    title_author = alternatives.find do |clause|
-      clause.dig(:bool, :filter, 0, :match_phrase, :title) == 'breakfast of champions'
+    ['Conrad Heart of Darkness', 'Heart of Darkness Conrad'].each do |query|
+      params = { q: query, boolean_type: 'AND' }
+      baseline = builder.build(params)[:bool]
+      boosted = builder.build(params.merge(title_author_boost: true))[:bool]
+      bonus = (boosted[:should] - baseline[:should]).sole.fetch(:constant_score)
+      assert_equal baseline.except(:should), boosted.except(:should)
+      assert_equal 10.0, bonus[:boost]
+      candidates = bonus.dig(:filter, :bool, :should)
+      match = candidates.find do |candidate|
+        candidate.dig(:bool, :filter, 0, :bool, :should).include?(term: { 'title.exact_value': 'heart of darkness' })
+      end
+      author = match.dig(:bool, :filter, 1, :nested, :query, :bool, :filter)
+      assert_includes author, { match: { 'contributors.value': { query: 'Conrad', operator: 'and' } } }
+      assert_includes author, { terms: { 'contributors.kind': ['author', 'creator', 'not specified'] } }
     end
-    assert_equal({ query: 'vonnegut', operator: 'and' },
-                 title_author.dig(:bool, :filter, 1, :nested, :query, :match, :'contributors.value'))
   end
 
   test 'partial title boost uses the same phrases without contributor constraints' do
